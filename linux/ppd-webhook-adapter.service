@@ -1,0 +1,46 @@
+# The systemd unit install.sh installs, with @NAME@ replaced by the service's
+# name: ppd-webhook-adapter unless install.sh is told another.
+
+[Unit]
+Description=Pippodrome webhook adapter (@NAME@)
+Documentation=https://github.com/N-litened/ppd-webhook-adapter
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ppd-webhook-adapter
+Group=ppd-webhook-adapter
+ExecStart=/usr/local/bin/ppd-webhook-adapter --config /etc/@NAME@/config.toml
+# The program's state: /var/lib/@NAME@, which the program finds by itself
+# unless the configuration names another place.
+StateDirectory=@NAME@
+StateDirectoryMode=0700
+
+# Started again whenever it ends, except on a configuration nobody can run
+# (exit status 78), which a restart would not mend.
+Restart=always
+RestartSec=5
+RestartPreventExitStatus=78
+# A stop waits for the delivery in flight, at most its timeout.
+TimeoutStopSec=90
+
+# The program opens outbound connections and writes its state; nothing more.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

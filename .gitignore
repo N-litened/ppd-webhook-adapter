@@ -1,0 +1,14 @@
+# Build output
+/build/
+/bin/
+/obj/
+/.vs/
+*.vcxproj.user
+
+# What a run leaves beside its configuration
+/ppd-webhook-adapter.toml
+/state/
+*.log
+*.log.1
+
+__pycache__/

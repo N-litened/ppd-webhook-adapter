@@ -1,0 +1,69 @@
+# The configuration of ppd-webhook-adapter. Copy it to ppd-webhook-adapter.toml
+# and fill in the three things marked REQUIRED. Every setting is explained in
+# docs/configuration.md; a setting the adapter does not know is refused at
+# start, so a misspelt one never goes unnoticed.
+#
+#     ppd-webhook-adapter --check     logs in, posts one test event, and reports
+
+# The trading server, and the manager the adapter logs in as. The manager
+# decides what is forwarded: the accounts its accounts pattern selects, the
+# trades if it holds the right "see-trades", the clients if "user-details".
+[server]
+url = "wss://trade.example.com"        # REQUIRED: the platform's address
+login = 1000                           # REQUIRED: the manager's account number
+password = "the manager's password"    # REQUIRED; or leave it out and set the
+                                       # environment variable PPD_WEBHOOK_ADAPTER_SERVER_PASSWORD
+
+# Where the events go.
+[webhook]
+url = "http://127.0.0.1:8000/webhook"
+
+# The key the events are signed with, which your handler checks them against.
+# `ppd-webhook-adapter --generate-secret` prints a fresh one. Without a secret
+# the events go unsigned, which is right only for an endpoint nobody else
+# can reach. The environment variable PPD_WEBHOOK_ADAPTER_WEBHOOK_SECRET
+# replaces it.
+#secret = "whsec_..."
+
+# An event the endpoint did not answer 2xx to is sent again: after
+# retry-min-seconds, then twice as long each time, up to retry-max-seconds —
+# for as long as it takes, and no later event of its type is sent before it.
+#timeout-seconds = 30
+#retry-min-seconds = 1
+#retry-max-seconds = 300
+
+# To let a type move on past an event the endpoint refuses for this long, the
+# event then being written to the state folder's <type>.dead-letter.jsonl:
+#give-up-after-seconds = 86400
+
+# Headers every request carries, for an endpoint that wants a token.
+#[webhook.headers]
+#Authorization = "Bearer ..."
+
+# The event types to forward: one table each. Leave a table out, or give it
+# `enabled = false`, and its type is not forwarded.
+#
+# start = "now"        forward what changes from the first run on (the default)
+# start = "beginning"  first send everything the server holds, then go on
+#
+# It matters on the first run only: later runs go on where the last one stopped.
+
+[events.trades]     # trade.updated, trade.deleted, trade.reset
+start = "now"
+
+[events.clients]    # client.updated, client.deleted, client.reset
+start = "now"
+
+[events.accounts]   # account.updated, account.deleted, account.reset
+start = "now"
+
+# Where the adapter remembers how far it has got. By default: a folder named
+# `state` beside this file, or under systemd the service's state directory.
+#[state]
+#directory = "state"
+
+[log]
+level = "info"      # debug, info, warn or error
+# A file to log to besides the console. A Windows service logs to
+# ppd-webhook-adapter.log beside this file unless this names another.
+#file = "ppd-webhook-adapter.log"

@@ -1,0 +1,71 @@
+# Builds the adapter the way a developer does on each system — CMake on
+# Linux, MSBuild on Windows — and runs it against a mock trading server:
+# the delivery tests, then the service scripts for real.
+
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install what the build needs
+        run: sudo apt-get update && sudo apt-get install -y g++ cmake libssl-dev
+      - name: Build
+        run: cmake -B build && cmake --build build
+      - name: The output folder holds what a service needs
+        run: ls -l build/ppd-webhook-adapter build/install.sh build/uninstall.sh build/ppd-webhook-adapter.service build/ppd-webhook-adapter.example.toml
+      - name: Install what the tests need
+        run: python3 -m venv .venv && .venv/bin/pip install --quiet websockets
+      - name: Test
+        run: .venv/bin/python tests/test_adapter.py --adapter build/ppd-webhook-adapter
+      - name: Test as a systemd service
+        run: .venv/bin/python tests/test_service.py --folder build
+      - uses: actions/upload-artifact@v7
+        if: matrix.os == 'ubuntu-22.04'
+        with:
+          name: ppd-webhook-adapter-linux-x64
+          path: |
+            build/ppd-webhook-adapter
+            build/install.sh
+            build/uninstall.sh
+            build/ppd-webhook-adapter.service
+            build/ppd-webhook-adapter.example.toml
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: microsoft/setup-msbuild@v3
+      - name: Build
+        run: msbuild ppd-webhook-adapter.sln -p:Configuration=Release -p:Platform=x64 -m
+      - name: The output folder holds what a service needs
+        shell: cmd
+        run: dir bin\Release\ppd-webhook-adapter.exe bin\Release\install.cmd bin\Release\start.cmd bin\Release\stop.cmd bin\Release\uninstall.cmd bin\Release\ppd-webhook-adapter.example.toml
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.x"
+      - name: Install what the tests need
+        run: python -m pip install --quiet websockets
+      - name: Test
+        run: python tests\test_adapter.py --adapter bin\Release\ppd-webhook-adapter.exe --trust-ca
+      - name: Test as a Windows service
+        run: python tests\test_service.py --folder bin\Release
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ppd-webhook-adapter-windows-x64
+          path: |
+            bin/Release/ppd-webhook-adapter.exe
+            bin/Release/*.cmd
+            bin/Release/ppd-webhook-adapter.example.toml

@@ -1,0 +1,6 @@
+# Windows' own tools want their files with Windows line ends, whoever checks out.
+*.sln     text eol=crlf
+*.cmd     text eol=crlf
+*.sh      text eol=lf
+*.py      text eol=lf
+*.service text eol=lf
