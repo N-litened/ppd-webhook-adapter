@@ -62,7 +62,7 @@ python3 examples/webhook_handler.py --secret whsec_9mJL...
 
 ```toml
 [server]
-url = "wss://trade.example.com"
+url = "wss://trade.example.com/api/manager"
 login = 1000
 password = "the manager's password"
 
@@ -111,8 +111,8 @@ pip install websockets
 python3 tests/mock_server.py --port 8080
 ```
 
-Point the adapter at it with `url = "ws://127.0.0.1:8080"`, `login = 100` and
-`password = "secret"`.
+Point the adapter at it with `url = "ws://127.0.0.1:8080/api/manager"`,
+`login = 100` and `password = "secret"`.
 
 ## Building
 

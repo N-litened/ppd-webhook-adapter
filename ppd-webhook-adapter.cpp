@@ -728,7 +728,7 @@ static Config load_config(const fs::path& path) {
   std::optional<std::string> server_url = server.text("url");
   if (!server_url) throw server.missing("url");
   config.server.url = parse_url(*server_url, "server.url", {"ws", "wss", "http", "https"});
-  // The address of the platform is enough: the manager endpoint is the default.
+  // The manager endpoint in full; an address with no path means the same.
   if (config.server.url.scheme == "http") config.server.url.scheme = "ws";
   if (config.server.url.scheme == "https") config.server.url.scheme = "wss";
   if (config.server.url.target == "/") config.server.url.target = "/api/manager";

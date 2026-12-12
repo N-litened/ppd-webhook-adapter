@@ -19,7 +19,7 @@ A smallest complete file:
 
 ```toml
 [server]
-url = "wss://trade.example.com"
+url = "wss://trade.example.com/api/manager"
 login = 1000
 password = "…"
 
@@ -36,7 +36,7 @@ secret = "whsec_…"
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `url` | required | The platform's address: `wss://trade.example.com`, or `ws://host:port` without TLS. `https://` and `http://` are read as `wss://` and `ws://`. The adapter adds the manager endpoint's path, `/api/manager`, unless the address has a path of its own. |
+| `url` | required | The server's manager endpoint, in full: `wss://trade.example.com/api/manager`, or `ws://host:port/api/manager` without TLS. `https://` and `http://` are read as `wss://` and `ws://`, and an address with no path at all is taken to mean `/api/manager`. |
 | `login` | required | The manager's account number. |
 | `password` | required | The manager's password. The environment variable `PPD_WEBHOOK_ADAPTER_SERVER_PASSWORD`, when set, is used instead, so the file need not hold it. |
 | `tls-verify` | `true` | Whether the server's certificate must be valid for its name. `false` accepts any certificate — for a test server only: nothing then proves who the adapter gives the password to. |

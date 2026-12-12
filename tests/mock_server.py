@@ -270,7 +270,7 @@ def main():
     server.put_client(sample_client(101), announce=False)
     server.put_account(sample_account(101, client=101), announce=False)
     server.start(arguments.port)
-    print(f"A mock manager endpoint at ws://127.0.0.1:{server.port} — login 100, password secret."
+    print(f"A mock manager endpoint at ws://127.0.0.1:{server.port}/api/manager — login 100, password secret."
           " A trade, an account or a client changes every few seconds; Ctrl+C stops.", flush=True)
     ticket = 1000
     try:

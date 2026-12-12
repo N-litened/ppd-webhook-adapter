@@ -9,10 +9,10 @@
 # decides what is forwarded: the accounts its accounts pattern selects, the
 # trades if it holds the right "see-trades", the clients if "user-details".
 [server]
-url = "wss://trade.example.com"        # REQUIRED: the platform's address
-login = 1000                           # REQUIRED: the manager's account number
-password = "the manager's password"    # REQUIRED; or leave it out and set the
-                                       # environment variable PPD_WEBHOOK_ADAPTER_SERVER_PASSWORD
+url = "wss://trade.example.com/api/manager"  # REQUIRED: the manager endpoint, in full
+login = 1000                                 # REQUIRED: the manager's account number
+password = "the manager's password"          # REQUIRED; or leave it out and set the environment
+                                             # variable PPD_WEBHOOK_ADAPTER_SERVER_PASSWORD
 
 # Where the events go.
 [webhook]

@@ -130,7 +130,7 @@ class Scene:
             return [f"[{name}]"] + [f"{key} = {value(v)}" for key, v in settings.items()] + [""]
 
         host = "localhost" if self.tls else "127.0.0.1"
-        server = {"url": f"{'wss' if self.tls else 'ws'}://{host}:{self.server.port}", "login": 100,
+        server = {"url": f"{'wss' if self.tls else 'ws'}://{host}:{self.server.port}/api/manager", "login": 100,
                   "password": "secret", "ping-interval-seconds": 1, **self.server_settings}
         webhook = {"url": f"{self.receiver.scheme}://{host}:{self.receiver.port}/hook", "secret": SECRET,
                    "retry-min-seconds": 0.1, "retry-max-seconds": 0.4, **self.webhook}
