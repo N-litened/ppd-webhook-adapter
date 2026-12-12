@@ -251,11 +251,12 @@ needs nothing installed, certificates are those of the Windows certificate
 store, and TLS is patched by Windows Update. On Linux TLS is the system's
 OpenSSL, the one library the program links that is not in this repository.
 
-**Adding an event type** is adding one entry to `event_types()` in the source.
-A collection the manager API answers whole — payments, groups, instruments —
-is followed by a `ComparedRecords` with the method that reads it, the topic
-that announces it and the field that identifies a record; the delivery, the
-state and the configuration table come with it.
+**Adding an event type** is adding one entry to `event_types()` in the source:
+a `Records::Kind` naming the topic that announces the collection, the field
+that identifies a record, and how the collection is read — the `-changed`
+method the manager API has for it, the method that answers it whole
+(payments, groups, instruments), or both. The delivery, the state and the
+configuration table come with it.
 
 ## Licence
 

@@ -133,8 +133,9 @@ proves who sent them.
 The adapter keeps a small folder of state (`state/` beside its configuration,
 or the service's state directory under systemd). For each type it holds:
 
-- how far it has read — for trades, the server's revision; for clients and
-  accounts, a fingerprint of every record it has seen;
+- how far it has read — the server's revision where it follows a change
+  feed, a fingerprint of every record where it reads a collection whole
+  (below);
 - the events it has read but not yet delivered, with their identifiers.
 
 Both are written to disk before the first of those events is sent. So
@@ -158,15 +159,25 @@ The adapter keeps one WebSocket to the server's manager endpoint and
 subscribes to the topics of the enabled types. When the server announces that
 a topic changed, the adapter reads what did:
 
-- **Trades** are read from the server's own change feed: "every trade record
-  written since revision N". Reads are cheap, and a record that changed
-  several times between two reads is answered once, as it stands.
-- **Clients and accounts** have no such feed, so the adapter reads the whole
-  collection and compares it with the fingerprints it holds. A burst of
-  changes costs one read, not one each — at most one read per
+- **From the server's change feeds**, wherever it can. `orders-changed`,
+  `clients-changed` and `accounts-changed` each answer "every record written
+  since revision N, and the keys of those deleted". A read costs what
+  changed, however large the server, and a record that changed several times
+  between two reads is answered once, as it stands.
+- **By reading a collection whole** where no feed serves: every client, or
+  every account, compared with the fingerprints the adapter holds. A burst of
+  changes costs one read, not one each — at most one per
   `min-interval-seconds` — but on a server with very many accounts each read
   is a large answer: give the type an endpoint that answers quickly, since no
-  read happens while a delivery is pending.
+  read happens while a delivery is pending. Two cases are followed so:
+  - **a server released before `clients-changed` and `accounts-changed`**
+    (its `/api/manager/openrpc.json` lists the methods it has). The adapter
+    says so in its log, asks again on every new connection, and goes over to
+    the feeds once the server has them, with no event lost and none repeated;
+  - **the accounts of a manager whose accounts pattern is not `*`**. An
+    account that leaves such a manager's scope was not deleted, so no feed
+    names it; a whole read simply no longer holds it, and that is where its
+    `account.deleted` comes from.
 
 When the connection is lost the adapter connects again and reads every type,
 since changes made meanwhile were announced to nobody. Events are therefore

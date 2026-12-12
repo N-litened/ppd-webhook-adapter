@@ -50,11 +50,13 @@ Things worth knowing before you write a handler:
   sent once, as it stands, and after a `reset` every record is sent again.
   Whether it is new to *you* is yours to tell — you either hold its key or you
   do not. The same goes for *what* changed: compare with what you hold.
-- **An `updated` may repeat a record you already hold unchanged**, after a
-  `reset` and in a few rare cases besides. Storing it again does no harm.
-- **`reset` is rare.** It opens a type started with `start = "beginning"`, and
-  for trades it also follows a trading server restored from a backup, when
-  records written after the backup no longer exist.
+- **An `updated` may repeat a record you already hold unchanged**: after a
+  `reset`, and when the server wrote a record without changing anything it
+  shows — an account whose password was set, say. Storing it again does no
+  harm.
+- **`reset` is rare.** It opens a type started with `start = "beginning"`,
+  and it follows a trading server restored from a backup, when records
+  written after the backup no longer exist.
 - **Answer 2xx to a type you do not know.** Later versions add types, and
   `--check` sends `adapter.test`. An event answered anything else is sent
   again, forever by default.

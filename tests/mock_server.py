@@ -1,9 +1,10 @@
 """A stand-in for a trading server's manager endpoint, for the tests.
 
 It speaks as much of the manager protocol as the adapter uses — `login`,
-`resume`, `subscribe`, `ping`, `bootstrap`, `orders-changed`, `clients-all`,
-`clients-all-users` and the `delta` notification — over a WebSocket at
-`/api/manager`, and keeps trades, clients and accounts a test changes at will.
+`resume`, `subscribe`, `ping`, `bootstrap`, `orders-changed`,
+`clients-changed`, `accounts-changed`, `clients-all`, `clients-all-users` and
+the `delta` notification — over a WebSocket at `/api/manager`, and keeps
+trades, clients and accounts a test changes at will.
 
     python3 tests/mock_server.py --port 8080
 
@@ -28,10 +29,14 @@ class MockServer:
         self.login, self.password, self.ssl_context = login, password, ssl_context
         self.rights = {"see-trades": True, "user-details": True, "admin": False, "accounts-pattern": "*"}
         self.revision = 100
-        self.trades = {}    # ticket -> (record, the revision that wrote it)
-        self.removed = []   # (ticket, the revision that removed it)
-        self.clients = {}   # client -> record
-        self.accounts = {}  # account -> record
+        # collection -> key -> (record, the revision that wrote it)
+        self.records = {"trades": {}, "clients": {}, "accounts": {}}
+        # collection -> [(key, the revision that deleted it, the record it last held)]
+        self.deleted = {"trades": [], "clients": [], "accounts": []}
+        # False: a server of an earlier release, with `orders-changed` alone.
+        self.feeds = True
+        # Whether the manager's accounts pattern selects an account record.
+        self.scope = lambda account: True
         self.tokens = set()
         self.calls = []     # (method, params), in the order they arrived
         self.refuse = {}    # method -> (code, domain code, message) to answer with
@@ -67,31 +72,30 @@ class MockServer:
         self._thread.join(10)
 
     def put_trade(self, record, announce=True):
-        with self._lock:
-            self.revision += 1
-            self.trades[record["ticket"]] = (dict(record), self.revision)
-        if announce:
-            self.announce(["trades"])
+        self._put("trades", record["ticket"], record, announce)
 
     def remove_trade(self, ticket, announce=True):
-        with self._lock:
-            self.revision += 1
-            del self.trades[ticket]
-            self.removed.append((ticket, self.revision))
-        if announce:
-            self.announce(["trades"])
+        self._put("trades", ticket, None, announce)
 
     def put_client(self, record, announce=True):
-        self._put(self.clients, record["client"], record, "clients", announce)
+        self._put("clients", record["client"], record, announce)
 
     def delete_client(self, client, announce=True):
-        self._put(self.clients, client, None, "clients", announce)
+        self._put("clients", client, None, announce)
 
     def put_account(self, record, announce=True):
-        self._put(self.accounts, record["account"], record, "accounts", announce)
+        self._put("accounts", record["account"], record, announce)
 
     def delete_account(self, account, announce=True):
-        self._put(self.accounts, account, None, "accounts", announce)
+        self._put("accounts", account, None, announce)
+
+    def restore(self, revision):
+        """Puts a backup from `revision` in the server's place, holding no record."""
+        with self._lock:
+            for collection in self.records:
+                self.records[collection].clear()
+                self.deleted[collection].clear()
+            self.revision = revision
 
     def announce(self, topics):
         """Sends a `delta` naming the topics to every connection subscribed to one."""
@@ -119,15 +123,16 @@ class MockServer:
 
     # -- the protocol ------------------------------------------------------
 
-    def _put(self, collection, key, record, topic, announce):
+    def _put(self, collection, key, record, announce):
         with self._lock:
             self.revision += 1
             if record is None:
-                del collection[key]
+                last = self.records[collection].pop(key)[0]
+                self.deleted[collection].append((key, self.revision, last))
             else:
-                collection[key] = dict(record)
+                self.records[collection][key] = (dict(record), self.revision)
         if announce:
-            self.announce([topic])
+            self.announce([collection])
 
     async def _send(self, connection, message):
         try:
@@ -191,40 +196,50 @@ class MockServer:
             self._connections[connection] = set(params["topics"])
             return {"revision": self.revision}
         if method == "orders-changed":
-            return self._orders_changed(params)
+            return self._changed("trades", params)
+        if method == "clients-changed" and self.feeds:
+            return self._changed("clients", params)
+        if method == "accounts-changed" and self.feeds:
+            return self._changed("accounts", params, self.scope)
+        with self._lock:
+            clients = {client: record for client, (record, _) in self.records["clients"].items()}
+            accounts = [record for record, _ in self.records["accounts"].values() if self.scope(record)]
         if method == "clients-all":
-            with self._lock:
-                return [{**record, "account-count": sum(1 for account in self.accounts.values()
-                                                        if account.get("client") == client)}
-                        for client, record in self.clients.items()]
+            return [{**record, "account-count": sum(1 for account in accounts if account.get("client") == client)}
+                    for client, record in clients.items()]
         if method == "clients-all-users":
-            with self._lock:
-                return [{"account-record": record,
-                         **({"client-record": self.clients[record["client"]]}
-                            if record.get("client") in self.clients else {})}
-                        for record in self.accounts.values()]
+            return [{"account-record": record,
+                     **({"client-record": clients[record["client"]]} if record.get("client") in clients else {})}
+                    for record in accounts]
         raise Refusal(-32601, "", "Method not found")
 
-    def _orders_changed(self, params):
+    def _changed(self, collection, params, seen=lambda record: True):
+        """What the server's `-changed` methods answer: the records written
+        since a revision, each once, in key order, and the keys deleted."""
         with self._lock:
             since = params.get("since-revision")
             limit = params.get("max-count", 10000)
-            written = sorted((revision, ticket) for ticket, (_, revision) in self.trades.items()
-                             if since is None or revision > since)
-            answer = {"whole": since is None, "revision": max(self.revision, since or 0)}
-            if len(written) > limit:
+            after = since or 0
+            changes = sorted([(revision, key, False) for key, (_, revision) in self.records[collection].items()
+                              if revision > after] +
+                             [(revision, key, True) for key, revision, _ in self.deleted[collection]
+                              if revision > after and key not in self.records[collection]])
+            answer = {"whole": since is None, "revision": max(self.revision, after)}
+            if len(changes) > limit:
                 # Every record of the change that wrote the last one comes
                 # with it, and the answer names that change's revision.
-                last = written[limit - 1][0]
-                kept = [entry for entry in written if entry[0] <= last]
-                if len(kept) < len(written):
+                last = changes[limit - 1][0]
+                kept = [change for change in changes if change[0] <= last]
+                if len(kept) < len(changes):
                     answer["truncated"] = True
                     answer["revision"] = last
-                written = kept
-            answer["records"] = [self.trades[ticket][0] for _, ticket in written]
-            if since is not None:
-                answer["removed"] = [ticket for ticket, revision in self.removed
-                                     if since < revision <= answer["revision"]]
+                changes = kept
+            last_held = {key: record for key, _, record in self.deleted[collection]}
+            answer["records"] = [self.records[collection][key][0] for _, key, gone in sorted(changes, key=lambda c: c[1])
+                                 if not gone and seen(self.records[collection][key][0])]
+            removed = sorted(key for _, key, gone in changes if gone and seen(last_held[key]))
+            if removed:
+                answer["removed"] = removed
             return answer
 
 

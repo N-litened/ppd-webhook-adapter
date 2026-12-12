@@ -213,13 +213,17 @@ class Tls:
 
 # -- the tests ---------------------------------------------------------------
 
+def first_reads(scene, clients="clients-changed", accounts="accounts-changed"):
+    """Whether each type has asked the server where it stands."""
+    return all(scene.server.called(method) for method in ("orders-changed", clients, accounts))
+
+
 def test_forwards_what_changes(scene):
     scene.server.put_trade(sample_trade(1), announce=False)
     scene.server.put_client(sample_client(101), announce=False)
     scene.server.put_account(sample_account(101, client=101), announce=False)
     scene.start()
-    wait_for(lambda: scene.server.called("clients-all") and scene.server.called("clients-all-users")
-             and scene.server.called("orders-changed"), "the first reads")
+    wait_for(lambda: first_reads(scene), "the first reads")
     time.sleep(0.3)
     assert scene.receiver.requests == [], "started from now, what was there already is no event"
 
@@ -250,6 +254,16 @@ def test_forwards_what_changes(scene):
     assert scene.receiver.types("client") == ["client.updated"]
     assert scene.receiver.delivered("trade")[-1]["data"]["state"] == "ts-closed-normal"
 
+    # Each type asked the server what changed since a revision, and nothing
+    # read a whole collection.
+    for method in ("orders-changed", "clients-changed", "accounts-changed"):
+        asked = scene.server.called(method)
+        assert all("since-revision" in params for params in asked), method
+        assert asked[-1]["since-revision"] >= asked[0]["since-revision"], method
+    assert scene.server.called("orders-changed")[-1]["since-revision"] > \
+        scene.server.called("orders-changed")[0]["since-revision"], "each read goes on from the last answer"
+    assert not scene.server.called("clients-all") and not scene.server.called("clients-all-users")
+
 
 def test_starts_from_the_beginning_when_asked(scene):
     for name in scene.events:
@@ -259,10 +273,17 @@ def test_starts_from_the_beginning_when_asked(scene):
     for client in (20, 3, 100):
         scene.server.put_client(sample_client(client), announce=False)
         scene.server.put_account(sample_account(client, client=client), announce=False)
+    # Deleted before the start: nothing a receiver that holds nothing is told.
+    scene.server.put_trade(sample_trade(9), announce=False)
+    scene.server.remove_trade(9, announce=False)
+    scene.server.put_account(sample_account(9), announce=False)
+    scene.server.delete_account(9, announce=False)
     scene.start()
     wait_for(lambda: len(scene.receiver.delivered()) == 12, "everything that exists")
+    time.sleep(0.3)
     assert scene.receiver.types("trade") == ["trade.reset"] + ["trade.updated"] * 3
-    assert [event["data"].get("ticket") for event in scene.receiver.delivered("trade")] == [None, 3, 1, 2]
+    assert scene.receiver.types("account") == ["account.reset"] + ["account.updated"] * 3
+    assert [event["data"].get("ticket") for event in scene.receiver.delivered("trade")] == [None, 1, 2, 3]
     assert [event["data"].get("client") for event in scene.receiver.delivered("client")] == [None, 3, 20, 100]
     assert [event["data"].get("account") for event in scene.receiver.delivered("account")] == [None, 3, 20, 100]
 
@@ -279,8 +300,7 @@ def test_says_what_was_deleted(scene):
     scene.server.put_client(sample_client(101), announce=False)
     scene.server.put_account(sample_account(101, client=101), announce=False)
     scene.start()
-    wait_for(lambda: scene.server.called("clients-all") and scene.server.called("clients-all-users")
-             and scene.server.called("orders-changed"), "the first reads")
+    wait_for(lambda: first_reads(scene), "the first reads")
     scene.server.remove_trade(1)
     scene.server.delete_client(101)
     scene.server.delete_account(101)
@@ -395,16 +415,20 @@ def test_reads_everything_again_after_the_server_was_restored(scene):
     scene.server.put_trade(sample_trade(1))
     scene.server.put_trade(sample_trade(2))
     wait_for(lambda: len(scene.receiver.delivered()) == 2, "two trades")
-    # A backup from before both trades is restored: the counter goes back,
-    # and the trades written since come back as other records.
-    scene.server.trades.clear()
-    scene.server.removed.clear()
-    scene.server.revision = 50
+    scene.server.put_account(sample_account(101))
+    wait_for(lambda: len(scene.receiver.delivered()) == 3, "and an account")
+    # A backup from before all three is restored: the counter goes back, and
+    # what was written since comes back as other records.
+    scene.server.restore(50)
     scene.server.put_trade(sample_trade(7), announce=False)
+    scene.server.put_account(sample_account(102), announce=False)
     scene.server.drop_connections()
-    wait_for(lambda: len(scene.receiver.delivered()) == 4, "the reset and the trade", 30)
-    assert scene.receiver.types()[2:] == ["trade.reset", "trade.updated"]
-    assert scene.receiver.delivered()[-1]["data"]["ticket"] == 7
+    wait_for(lambda: len(scene.receiver.delivered()) == 8, "each type reset, and what the backup holds", 30)
+    assert scene.receiver.types("trade")[2:] == ["trade.reset", "trade.updated"]
+    assert scene.receiver.delivered("trade")[-1]["data"]["ticket"] == 7
+    assert scene.receiver.types("account")[1:] == ["account.reset", "account.updated"]
+    assert scene.receiver.delivered("account")[-1]["data"]["account"] == 102
+    assert scene.receiver.types("client") == ["client.reset"]
 
 
 def test_reads_a_long_history_in_parts(scene):
@@ -436,11 +460,96 @@ def test_sets_an_event_aside_when_told_to_give_up(scene):
 
 def test_goes_on_when_a_right_is_missing(scene):
     scene.server.rights["user-details"] = False
-    scene.server.refuse["clients-all"] = (-32001, "permission-denied", "Permission denied")
+    for method in ("clients-changed", "clients-all"):
+        scene.server.refuse[method] = (-32001, "permission-denied", "Permission denied")
     scene.start()
     scene.server.put_trade(sample_trade(1))
     wait_for(lambda: len(scene.receiver.delivered()) == 1, "the trade")
     assert 'lacks the right "user-details"' in scene.output()
+
+
+def test_follows_an_earlier_server_by_reading_whole_collections(scene):
+    scene.server.feeds = False  # a release without clients-changed and accounts-changed
+    scene.server.put_client(sample_client(101), announce=False)
+    scene.server.put_account(sample_account(101, client=101), announce=False)
+    scene.start()
+    wait_for(lambda: first_reads(scene, "clients-all", "clients-all-users"), "the first reads")
+    time.sleep(0.3)
+    assert scene.receiver.requests == [], "started from now, what was there already is no event"
+    scene.server.put_client(sample_client(102))
+    scene.server.put_account(sample_account(102, client=102))
+    scene.server.put_account(sample_account(101, client=101, leverage=50))
+    wait_for(lambda: len(scene.receiver.delivered()) == 3, "what changed")
+    assert scene.receiver.delivered("client")[0]["data"] == sample_client(102), "a person, without the count"
+    assert sorted(event["data"]["account"] for event in scene.receiver.delivered("account")) == [101, 102]
+    scene.server.delete_client(101)
+    scene.server.delete_account(101)
+    wait_for(lambda: len(scene.receiver.delivered()) == 5, "two deletions")
+    assert {event["type"]: event["data"] for event in scene.receiver.delivered()[3:]} == {
+        "client.deleted": {"client": 101}, "account.deleted": {"account": 101}}
+    assert "this server has no clients-changed yet" in scene.output()
+    assert "this server has no accounts-changed yet" in scene.output()
+
+
+def test_goes_over_to_the_change_feeds_once_the_server_has_them(scene):
+    scene.server.feeds = False
+    scene.server.put_account(sample_account(101), announce=False)
+    scene.start()
+    scene.server.put_account(sample_account(102))
+    scene.server.put_client(sample_client(102))
+    wait_for(lambda: len(scene.receiver.delivered()) == 2, "an account and a client, read whole")
+    # The server is upgraded: it restarts, and things change meanwhile.
+    scene.server.feeds = True
+    scene.server.put_account(sample_account(101, leverage=50), announce=False)
+    scene.server.delete_account(102, announce=False)
+    scene.server.put_client(sample_client(103), announce=False)
+    scene.server.drop_connections()
+    wait_for(lambda: len(scene.receiver.delivered()) == 5, "what changed across the upgrade", 30)
+    assert sorted((event["type"], event["data"].get("account", event["data"].get("client")))
+                  for event in scene.receiver.delivered()[2:]) == [
+        ("account.deleted", 102), ("account.updated", 101), ("client.updated", 103)]
+    # From here on the feeds are asked, and no collection is read whole.
+    wait_for(lambda: scene.server.called("accounts-changed") and scene.server.called("clients-changed"),
+             "the feeds to be asked")
+    whole_reads = len(scene.server.called("clients-all-users")) + len(scene.server.called("clients-all"))
+    scene.server.put_account(sample_account(104))
+    scene.server.put_client(sample_client(104))
+    wait_for(lambda: len(scene.receiver.delivered()) == 7, "an account and a client by the feeds")
+    time.sleep(0.3)
+    assert len(scene.server.called("clients-all-users")) + len(scene.server.called("clients-all")) == whole_reads
+    assert not [kind for kind in scene.receiver.types() if kind.endswith(".reset")], "and nobody starts over"
+    assert len(scene.receiver.delivered()) == 7, "nothing is sent twice"
+
+
+def test_starts_a_type_over_when_its_change_feed_is_gone(scene):
+    scene.start()
+    scene.server.put_account(sample_account(101))
+    wait_for(lambda: len(scene.receiver.delivered()) == 1, "an account by the feed")
+    # A release without the feed is put back: what the receiver holds can be
+    # compared with nothing, so it is sent the accounts again.
+    scene.server.feeds = False
+    scene.server.put_account(sample_account(102), announce=False)
+    scene.server.drop_connections()
+    wait_for(lambda: len(scene.receiver.delivered("account")) == 4, "the accounts again", 30)
+    assert scene.receiver.types("account")[1:] == ["account.reset", "account.updated", "account.updated"]
+
+
+def test_a_manager_of_some_accounts_is_told_which_left_its_scope(scene):
+    scene.server.rights["accounts-pattern"] = "demo"
+    scene.server.scope = lambda account: account["group"] == "demo"
+    scene.server.put_account(sample_account(101), announce=False)
+    scene.server.put_account(sample_account(102, group="vip"), announce=False)
+    scene.start()
+    wait_for(lambda: first_reads(scene, "clients-changed", "clients-all-users"), "the first reads")
+    # One account moves out of the manager's scope and one into it. Neither
+    # was deleted, so only a whole read shows the first is gone.
+    scene.server.put_account(sample_account(101, group="vip"))
+    scene.server.put_account(sample_account(102))
+    wait_for(lambda: len(scene.receiver.delivered()) == 2, "the account that left and the one that came")
+    assert {event["type"]: event["data"]["account"] for event in scene.receiver.delivered()} == {
+        "account.deleted": 101, "account.updated": 102}
+    assert not scene.server.called("accounts-changed"), "the accounts are read whole"
+    assert not scene.server.called("clients-all"), "and the people, whom no scope bounds, by their feed"
 
 
 def test_sends_each_type_where_it_is_told(scene):

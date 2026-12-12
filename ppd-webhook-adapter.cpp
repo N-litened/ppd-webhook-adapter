@@ -1280,6 +1280,7 @@ static const int rpc_unauthenticated = -32000;
 static const int rpc_permission_denied = -32001;
 static const int rpc_throttled = -32005;
 static const int rpc_invalid_credentials = -32007;
+static const int rpc_method_not_found = -32601;
 
 class Server {
  public:
@@ -1333,6 +1334,13 @@ class Server {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!ready_) throw Disconnected("no session");
     return revision_;
+  }
+
+  // Which connection the session is on, counted from one.
+  uint64_t session() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!ready_) throw Disconnected("no session");
+    return generation_;
   }
 
   // The principal the session answered: the login and the manager's rights.
@@ -1627,14 +1635,19 @@ class Server {
 // The stream stores both together before it delivers anything, so an event
 // is made once however often the program restarts.
 //
-// Two kinds exist, because the manager API offers two ways to follow a
-// collection:
+// The manager API offers two ways to follow a collection, and `Records`
+// knows both:
 //
-//   ChangedTrades   asks `orders-changed` from a revision: the server itself
-//                   answers what was written since.
-//   ComparedRecords reads a whole collection and compares it with the
-//                   fingerprints of the records it read before. Any
-//                   collection the API answers whole can be followed so.
+//   the change feed  `orders-changed`, `clients-changed`, `accounts-changed`,
+//                    asked from a revision: the server itself answers what
+//                    was written since. The position is that revision.
+//   the whole read   the collection read whole and compared with the
+//                    fingerprints of the records read before. The position
+//                    is those fingerprints. It is how a server that has no
+//                    feed of a collection yet is followed, and a collection
+//                    a manager sees part of: a record that leaves a
+//                    manager's scope was not written, so no feed names it,
+//                    while a whole read simply no longer holds it.
 
 struct Event {
   std::string id;
@@ -1664,68 +1677,109 @@ class Source {
   virtual std::string topic() const = 0;
   // The right a manager needs for it, empty when every manager may read it.
   virtual std::string right() const = 0;
-  // Whether each read costs a whole collection, and so is worth spacing out.
+  // Whether the last read cost a whole collection, and so is worth spacing out.
   virtual bool reads_whole_collection() const = 0;
   virtual Batch read(Server& server, const json& position, Start start) = 0;
 };
 
-class ChangedTrades : public Source {
+class Records : public Source {
  public:
-  std::string topic() const override { return "trades"; }
-  std::string right() const override { return "see-trades"; }
-  bool reads_whole_collection() const override { return false; }
+  struct Kind {
+    std::string topic;    // the delta topic
+    std::string right;    // the right the reads take
+    std::string entity;   // the event types are <entity>.updated, .deleted, .reset
+    std::string key;      // the integer field that identifies a record
+    std::string changed;  // the method that answers what changed since a revision
+    // The whole read, where the API has one: the method that answers the
+    // collection as an array, and the record inside one element of it.
+    std::string all;
+    std::function<json(const json& element)> record;
+    // Whether a manager's accounts pattern bounds the collection.
+    bool scoped = false;
+  };
+
+  explicit Records(Kind kind) : kind_(std::move(kind)) {}
+
+  std::string topic() const override { return kind_.topic; }
+  std::string right() const override { return kind_.right; }
+  bool reads_whole_collection() const override { return whole_; }
 
   Batch read(Server& server, const json& position, Start start) override {
+    if (follows_feed(server)) {
+      try {
+        Batch batch = read_changes(server, position, start);
+        whole_ = false;
+        return batch;
+      } catch (const RpcError& error) {
+        if (error.code != rpc_method_not_found || kind_.all.empty()) throw;
+        // A server of an earlier release. It is asked again once the
+        // connection is a new one: an upgrade restarts the server.
+        feedless_session_ = server.session();
+        LOG(info) << kind_.topic << ": this server has no " << kind_.changed
+                  << " yet, so the whole collection is read and compared";
+      }
+    }
+    Batch batch = read_whole(server, position, start);
+    whole_ = true;
+    return batch;
+  }
+
+ private:
+  bool follows_feed(Server& server) {
+    if (kind_.changed.empty()) return false;
+    if (kind_.all.empty()) return true;
+    if (feedless_session_ == server.session()) return false;
+    if (!kind_.scoped) return true;
+    json manager = server.principal().value("manager", json::object());
+    return manager.value("admin", false) || manager.value("accounts-pattern", "") == "*";
+  }
+
+  Batch read_changes(Server& server, const json& position, Start start) {
     json params = {{"max-count", 1000}};
     int64_t server_revision = server.revision();
     if (position.is_null()) {
-      // From now on: the revision the login answered is the moment to start
-      // from. From the beginning: no revision, and the answer is whole.
+      // From now on: the revision the session has been told is the moment
+      // to start from. From the beginning: no revision, and the answer is
+      // whole.
       if (start == Start::now) params["since-revision"] = server_revision;
-    } else if (position.value("revision", int64_t{0}) > server_revision) {
+    } else if (!position.contains("revision")) {
+      // Followed by whole reads until now. The feed is asked where it
+      // stands first and the collection compared once more after, so
+      // nothing written in between is missed.
+      params["since-revision"] = server_revision;
+      json answer = server.call(kind_.changed, params);
+      Batch batch = read_whole(server, position, start);
+      batch.position = {{"revision", answer.at("revision")}};
+      return batch;
+    } else if (position["revision"].get<int64_t>() > server_revision) {
       // The server counts below what it answered before: it was restored
       // from a backup, and what was read after that backup may be gone. Only
       // reading everything again makes the receiver's copy right.
-      LOG(warn) << "trades: the server's revision went back from " << position["revision"] << " to "
-                << server_revision << "; it was restored from a backup, so every trade record is read again";
+      LOG(warn) << kind_.topic << ": the server's revision went back from " << position["revision"] << " to "
+                << server_revision << "; it was restored from a backup, so every record is read again";
     } else {
       params["since-revision"] = position["revision"];
     }
-    json answer = server.call("orders-changed", params);
+    json answer = server.call(kind_.changed, params);
     Batch batch;
-    if (answer.value("whole", false)) batch.events.push_back(make_event("trade.reset", json::object()));
-    for (const json& ticket : answer.value("removed", json::array())) {
-      batch.events.push_back(make_event("trade.deleted", {{"ticket", ticket}}));
+    if (answer.value("whole", false)) {
+      // The receiver drops what it holds, so what was deleted before says nothing.
+      batch.events.push_back(make_event(kind_.entity + ".reset", json::object()));
+    } else {
+      for (const json& key : answer.value("removed", json::array())) {
+        batch.events.push_back(make_event(kind_.entity + ".deleted", {{kind_.key, key}}));
+      }
     }
     for (const json& record : answer.value("records", json::array())) {
-      batch.events.push_back(make_event("trade.updated", record));
+      batch.events.push_back(make_event(kind_.entity + ".updated", record));
     }
     batch.position = {{"revision", answer.at("revision")}};
     batch.more = answer.contains("truncated");
     return batch;
   }
-};
 
-class ComparedRecords : public Source {
- public:
-  struct Kind {
-    std::string topic;   // the delta topic
-    std::string right;   // the right the read takes
-    std::string method;  // answers the whole collection as an array
-    std::string entity;  // the event types are <entity>.updated, .deleted, .reset
-    std::string key;     // the integer field that identifies a record
-    // The record inside one element of the answer.
-    std::function<json(const json& element)> record;
-  };
-
-  explicit ComparedRecords(Kind kind) : kind_(std::move(kind)) {}
-
-  std::string topic() const override { return kind_.topic; }
-  std::string right() const override { return kind_.right; }
-  bool reads_whole_collection() const override { return true; }
-
-  Batch read(Server& server, const json& position, Start start) override {
-    json answer = server.call(kind_.method);
+  Batch read_whole(Server& server, const json& position, Start start) {
+    json answer = server.call(kind_.all);
     std::map<int64_t, json> records;
     for (const json& element : answer) {
       json record = kind_.record(element);
@@ -1736,11 +1790,15 @@ class ComparedRecords : public Source {
     }
     Batch batch;
     json fingerprints = json::object();
-    const json known = position.is_null() ? json::object() : position.value("records", json::object());
+    bool first = position.is_null();
+    // A position of the change feed holds no fingerprint to compare with:
+    // the receiver starts over, as on a first read from the beginning.
+    bool over = !first && !position.contains("records");
+    const json known = first || over ? json::object() : position["records"];
     // A first read from the beginning sends everything, after telling the
     // receiver to forget what it held; a first read from now sends nothing.
-    bool announce = !position.is_null() || start == Start::beginning;
-    if (position.is_null() && announce) {
+    bool announce = !first || start == Start::beginning;
+    if ((first && announce) || over) {
       batch.events.push_back(make_event(kind_.entity + ".reset", json::object()));
     }
     for (auto&& [key, print] : known.items()) {
@@ -1762,23 +1820,37 @@ class ComparedRecords : public Source {
     return batch;
   }
 
- private:
   Kind kind_;
+  bool whole_ = false;             // how the last read was made
+  uint64_t feedless_session_ = 0;  // the connection that refused `changed` as unknown
 };
 
 // Every event type this program forwards, by the name its configuration
-// table carries. A new type is a new entry here.
+// table carries. A new type is a new entry here: a collection the manager
+// API has a `-changed` method for names it, one it only answers whole names
+// that read, and one with both is followed by the feed wherever it can be.
 static const std::map<std::string, std::function<std::unique_ptr<Source>()>>& event_types() {
   static const std::map<std::string, std::function<std::unique_ptr<Source>()>> types = {
-      {"trades", [] { return std::unique_ptr<Source>(new ChangedTrades()); }},
+      {"trades",
+       [] {
+         Records::Kind kind;
+         kind.topic = "trades";
+         kind.right = "see-trades";
+         kind.entity = "trade";
+         kind.key = "ticket";
+         kind.changed = "orders-changed";
+         kind.scoped = true;
+         return std::unique_ptr<Source>(new Records(std::move(kind)));
+       }},
       {"clients",
        [] {
-         ComparedRecords::Kind kind;
+         Records::Kind kind;
          kind.topic = "clients";
          kind.right = "user-details";
-         kind.method = "clients-all";
          kind.entity = "client";
          kind.key = "client";
+         kind.changed = "clients-changed";
+         kind.all = "clients-all";
          // The count of a person's accounts is no part of the person: it
          // moves when an account does, which the account's own event says.
          kind.record = [](const json& element) {
@@ -1786,19 +1858,21 @@ static const std::map<std::string, std::function<std::unique_ptr<Source>()>>& ev
            if (record.is_object()) record.erase("account-count");
            return record;
          };
-         return std::unique_ptr<Source>(new ComparedRecords(std::move(kind)));
+         return std::unique_ptr<Source>(new Records(std::move(kind)));
        }},
       {"accounts",
        [] {
-         ComparedRecords::Kind kind;
+         Records::Kind kind;
          kind.topic = "accounts";
-         kind.method = "clients-all-users";
          kind.entity = "account";
          kind.key = "account";
+         kind.changed = "accounts-changed";
+         kind.all = "clients-all-users";
          // Each element joins an account to the person behind it; the
          // person travels in the client events.
          kind.record = [](const json& element) { return element.value("account-record", json()); };
-         return std::unique_ptr<Source>(new ComparedRecords(std::move(kind)));
+         kind.scoped = true;
+         return std::unique_ptr<Source>(new Records(std::move(kind)));
        }},
   };
   return types;

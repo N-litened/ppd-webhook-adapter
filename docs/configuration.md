@@ -61,7 +61,11 @@ enabled type lacks; that type then waits, retrying once a minute, while the
 others go on.
 
 For trades the server's manager endpoint must offer the `orders-changed`
-method; its `/api/manager/openrpc.json` lists the methods it has.
+method; its `/api/manager/openrpc.json` lists the methods it has. Where it
+offers `clients-changed` and `accounts-changed` too, clients and accounts
+are followed as cheaply; a server released before them is followed by
+reading those collections whole ([delivery.md](delivery.md), How changes are
+found), and nothing needs configuring either way.
 
 ## `[webhook]` — where the events go
 
@@ -100,7 +104,7 @@ is required. An empty table is enough.
 | `enabled` | `true` | `false` switches the type off without removing its table. |
 | `start` | `"now"` | What the **first** run sends. `"now"`: nothing that exists already, only what changes from then on. `"beginning"`: first a `reset` event and every record the server holds — every trade record ever written, every client, every account — then what changes. Later runs go on where the last one stopped, whatever this says. |
 | `url` | `webhook.url` | An endpoint of its own for this type. |
-| `min-interval-seconds` | `1` | `clients` and `accounts` only: the least time between two reads of the whole collection. The first change after a quiet moment is read at once; a burst of changes is read once per interval. |
+| `min-interval-seconds` | `1` | Where a type is followed by reading its collection whole ([delivery.md](delivery.md), How changes are found): the least time between two such reads. The first change after a quiet moment is read at once; a burst of changes is read once per interval. A type followed by the server's change feed is read as soon as it changes. |
 
 To send a type from the beginning *again*, stop the adapter, delete that
 type's two files in the state folder (`<type>.json` and `<type>.progress`),
