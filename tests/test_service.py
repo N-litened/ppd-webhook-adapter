@@ -25,10 +25,11 @@ NAME = "ppd-webhook-adapter-test"
 WINDOWS = sys.platform == "win32"
 
 
-def run(*command, check=True):
+def run(*command, check=True, quiet=False):
     print("$", " ".join(str(word) for word in command), flush=True)
     result = subprocess.run([str(word) for word in command], capture_output=True, text=True)
-    print((result.stdout + result.stderr).strip(), flush=True)
+    if not quiet:
+        print((result.stdout + result.stderr).strip(), flush=True)
     if check and result.returncode != 0:
         raise AssertionError(f"{command[0]} exited with {result.returncode}")
     return result
@@ -66,7 +67,7 @@ secret = "{SECRET}"
         uninstall = lambda: run(*script("uninstall"))
         gone = lambda: run("sc.exe", "query", NAME, check=False).returncode != 0
     else:
-        log = lambda: run("sudo", "journalctl", "-u", NAME, "--no-pager", "-n", "50", check=False).stdout
+        log = lambda: run("sudo", "journalctl", "-u", NAME, "--no-pager", "-n", "50", check=False, quiet=True).stdout
         state = lambda: run("systemctl", "is-active", NAME, check=False).stdout.strip()
         running, stopped = "active", "inactive"
         install = lambda: run("sudo", folder / "install.sh", "--name", NAME)

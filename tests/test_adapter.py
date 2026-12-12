@@ -506,23 +506,26 @@ def test_stops_cleanly(scene):
     assert "stopped" in scene.output()
 
 
-def test_tls_with_a_verified_certificate(scene):
-    if not OPTIONS.adapter.lower().endswith(".exe"):
-        scene.server_settings["ca-file"] = str(scene.tls.ca)
-        scene.webhook["ca-file"] = str(scene.tls.ca)
-    elif not scene.tls.trusted:
-        return "skipped: a Windows build trusts the system's store, which needs --trust-ca"
-    scene.start()
-    scene.server.put_trade(sample_trade(1))
-    wait_for(lambda: len(scene.receiver.delivered()) == 1, "the trade over TLS")
-
-
+# Runs ahead of the test that may put the authority into the system's store.
 def test_tls_refuses_a_certificate_nobody_vouches_for(scene):
     if scene.tls.trusted:
         return "skipped: the authority is in the root store"
     scene.start(wait=False)
     wait_for(lambda: "cannot connect" in scene.output(), "the refusal", 30)
     assert not scene.server.called("login"), "nothing is said to a server that is not verified"
+
+
+def test_tls_with_a_verified_certificate(scene):
+    if not OPTIONS.adapter.lower().endswith(".exe"):
+        scene.server_settings["ca-file"] = str(scene.tls.ca)
+        scene.webhook["ca-file"] = str(scene.tls.ca)
+    elif OPTIONS.trust_ca:
+        scene.tls.trust()
+    else:
+        return "skipped: a Windows build trusts the system's store, which needs --trust-ca"
+    scene.start()
+    scene.server.put_trade(sample_trade(1))
+    wait_for(lambda: len(scene.receiver.delivered()) == 1, "the trade over TLS")
 
 
 def test_tls_without_verification_when_told_so(scene):
@@ -539,7 +542,8 @@ def main():
     parser.add_argument("--adapter", required=True, help="the built program")
     parser.add_argument("--launcher", default="", help="a command to run the program with, such as wine")
     parser.add_argument("-k", default="", help="run only the tests whose name contains this")
-    parser.add_argument("--trust-ca", action="store_true")
+    parser.add_argument("--trust-ca", action="store_true",
+                        help="Windows: put the tests' throwaway authority into the root store for one test")
     OPTIONS = parser.parse_args()
     OPTIONS.adapter = str(Path(OPTIONS.adapter).resolve())
     OPTIONS.launcher = OPTIONS.launcher.split()
@@ -549,8 +553,6 @@ def main():
     if any("tls" in name for name, _ in tests):
         if shutil.which("openssl"):
             tls = Tls()
-            if OPTIONS.trust_ca:
-                tls.trust()
         else:
             print("no openssl command: the TLS tests are skipped")
             tests = [(name, test) for name, test in tests if "tls" not in name]

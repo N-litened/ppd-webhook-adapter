@@ -145,4 +145,4 @@ ppd-webhook-adapter --help
 | 0 | Stopped when asked to; or the check passed. |
 | 1 | Stopped on a failure it could not go on from, or the check failed. Safe to start again: it goes on from its state. |
 | 2 | An argument it does not know. |
-| 78 | The configuration cannot be used. Starting again will not help. |
+| 78 | The configuration cannot be used, or the state folder is another server's or another login's. Starting again will not help. |

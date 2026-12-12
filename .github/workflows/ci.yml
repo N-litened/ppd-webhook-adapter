@@ -44,12 +44,18 @@ jobs:
             build/ppd-webhook-adapter.example.toml
 
   windows:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-latest]  # Visual Studio 2022, and the newest
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
       - uses: microsoft/setup-msbuild@v3
       - name: Build
         run: msbuild ppd-webhook-adapter.sln -p:Configuration=Release -p:Platform=x64 -m
+      - name: Build the Debug configuration, which Visual Studio opens with
+        run: msbuild ppd-webhook-adapter.sln -p:Configuration=Debug -p:Platform=x64 -m
       - name: The output folder holds what a service needs
         shell: cmd
         run: dir bin\Release\ppd-webhook-adapter.exe bin\Release\install.cmd bin\Release\start.cmd bin\Release\stop.cmd bin\Release\uninstall.cmd bin\Release\ppd-webhook-adapter.example.toml
@@ -63,6 +69,7 @@ jobs:
       - name: Test as a Windows service
         run: python tests\test_service.py --folder bin\Release
       - uses: actions/upload-artifact@v7
+        if: matrix.os == 'windows-2022'
         with:
           name: ppd-webhook-adapter-windows-x64
           path: |
