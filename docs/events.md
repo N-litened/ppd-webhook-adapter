@@ -54,6 +54,9 @@ Things worth knowing before you write a handler:
   `reset`, and when the server wrote a record without changing anything it
   shows — an account whose password was set, say. Storing it again does no
   harm.
+- **A `deleted` may name a key you do not hold**: while the records the
+  server holds are first sent, one deleted there long before is still named
+  once. Removing what is not there does no harm either.
 - **`reset` is rare.** It opens a type started with `start = "beginning"`,
   and it follows a trading server restored from a backup, when records
   written after the backup no longer exist.

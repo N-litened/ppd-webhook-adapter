@@ -33,6 +33,7 @@ import json
 import os
 import random
 import sys
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -102,6 +103,15 @@ def sats(value) -> str:
     return f"{sign}{number // 10**8}.{number % 10**8:08d}".rstrip("0").rstrip(".")
 
 
+def say(line: str) -> None:
+    """Prints one whole line: event types arrive in parallel, each on a thread of its own."""
+    with say.lock:
+        print(line, flush=True)
+
+
+say.lock = threading.Lock()
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"  # keeps the adapter's connection open between events
     secret = ""
@@ -114,7 +124,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 verify_signature(self.secret, self.headers, body)
             except ValueError as error:
-                print(f"REFUSED  {error}", flush=True)
+                say(f"REFUSED  {error}")
                 return self.answer(401)
         event_id = self.headers.get("webhook-id", "")
         try:
@@ -122,13 +132,13 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return self.answer(400)
         if random.random() < self.fail_rate:
-            print(f"FAILING  {event.get('type')} {event_id} on purpose", flush=True)
+            say(f"FAILING  {event.get('type')} {event_id} on purpose")
             return self.answer(500)
         if event_id in self.seen:
-            print(f"REPEATED {event.get('type')} {event_id}: already handled", flush=True)
+            say(f"REPEATED {event.get('type')} {event_id}: already handled")
             return self.answer(204)
         self.seen.add(event_id)
-        print(f"{event.get('timestamp')}  {event.get('type'):16}  {describe(event)}", flush=True)
+        say(f"{event.get('timestamp')}  {event.get('type'):16}  {describe(event)}")
         self.answer(204)
 
     def answer(self, status: int):
